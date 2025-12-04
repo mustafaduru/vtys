@@ -1,0 +1,101 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAdmin() {
+      return request.auth != null &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function isTeacher() {
+      return request.auth != null &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'teacher';
+    }
+
+    function isStudent() {
+      return request.auth != null &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'student';
+    }
+
+    function approvedQuestion(questionId) {
+      return exists(/databases/$(database)/documents/questions/$(questionId)) &&
+        get(/databases/$(database)/documents/questions/$(questionId)).data.status == 'approved';
+    }
+
+    match /users/{userId} {
+      // Kimliği doğrulanmış kullanıcı sadece kendi kaydını oluşturabilir
+      allow create: if request.auth != null && request.auth.uid == userId;
+
+      // Tek doküman okuma: kullanıcı kendi kaydını veya yönetici/öğretmen tüm kayıtları okuyabilir
+      allow get: if request.auth != null && (request.auth.uid == userId || isAdmin() || isTeacher());
+
+      // Listeleme/sorgu: yalnızca yöneticiler ve öğretmenler tüm kullanıcıları listeleyebilir
+      allow list: if isAdmin() || isTeacher();
+
+      // Güncelleme: kullanıcı kendi kaydını, yönetici tüm kayıtları güncelleyebilir
+      allow update: if request.auth != null && (request.auth.uid == userId || isAdmin());
+
+      // Silme: yalnızca yönetici silebilir
+      allow delete: if isAdmin();
+    }
+
+    // Sorular koleksiyonu: öğretmen ve admin erişimi
+    match /questions/{questionId} {
+      // Tüm kullanıcılar onaylanmış soruları görebilir
+      allow get, list: if request.auth != null && (isAdmin() || isTeacher() || (resource.data.status == 'approved'));
+
+      // Oluşturma: öğretmen veya admin
+      allow create: if request.auth != null && (isAdmin() || isTeacher());
+
+      // Güncelleme/Silme: admin veya sorunun sahibi öğretmen
+      allow update, delete: if isAdmin() || (isTeacher() && request.auth.uid == resource.data.authorId);
+    }
+
+    // Öğrenci cevapları: öğretmen ve admin okuyabilir, öğrenci kendi kaydını yazabilir/güncelleyebilir
+    match /student_answers/{answerId} {
+      // Okuma ve listeleme: öğretmen, admin veya öğrenci kendi cevaplarını görebilir
+      allow get, list: if isAdmin() || isTeacher() || (request.auth != null && request.auth.uid == resource.data.student_id);
+
+      // Oluşturma/Güncelleme: sadece ilgili öğrenci yazabilir/güncelleyebilir
+      allow create, update: if request.auth != null && request.auth.uid == request.resource.data.student_id;
+    }
+
+    // Favoriler: kullanıcı kendi favorisini yönetir
+    match /favorites/{favId} {
+      allow get, list: if request.auth != null;
+      allow create, update, delete: if request.auth != null && request.auth.uid == request.resource.data.user_id;
+    }
+
+    // Beğeniler: kullanıcı kendi beğenisini yönetir
+    match /likes/{likeId} {
+      allow get, list: if request.auth != null;
+      allow create, update, delete: if request.auth != null && request.auth.uid == request.resource.data.user_id;
+    }
+
+    // Yorumlar: tüm kullanıcılar onaylı soruların yorumlarını görebilir, kimliği doğrulanmış kullanıcı oluşturabilir
+    match /comments/{commentId} {
+      // Okuma: tüm kullanıcılar onaylı soruların yorumlarını görebilir
+      allow get: if request.auth != null && approvedQuestion(resource.data.question_id);
+      
+      // Listeleme: tüm kullanıcılar onaylı soruların yorumlarını listeleyebilir
+      allow list: if request.auth != null && request.query.orderBy[0].field == 'question_id' && approvedQuestion(request.query.orderBy[0].value);
+      
+      // Oluşturma: kimliği doğrulanmış kullanıcılar sadece onaylı sorulara yorum yapabilir
+      allow create: if request.auth != null && 
+        request.auth.uid == request.resource.data.user_id && 
+        approvedQuestion(request.resource.data.question_id);
+      
+      // Güncelleme/Silme: kullanıcı kendi yorumunu, admin tüm yorumları yönetebilir
+      allow update, delete: if isAdmin() || (request.auth != null && request.auth.uid == resource.data.user_id);
+    }
+
+    // Yorum beğenileri: kullanıcı kendi yorum beğenisini yönetir
+    match /comment_likes/{likeId} {
+      allow get, list: if request.auth != null;
+      allow create, update, delete: if request.auth != null && request.auth.uid == request.resource.data.user_id;
+    }
+  }
+}
